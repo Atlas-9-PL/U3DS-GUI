@@ -4,6 +4,8 @@ A cross-platform desktop GUI manager for the **Unturned Dedicated Server** (Stea
 
 Designed around Steam's zero-port-forwarding relay networking (**Server Codes** and **Steam Datagram Relay Fake IP**), safe non-destructive configuration editing with debounced autosave, and live player/admin management.
 
+This Software was created with AI-Assistance and made due to a lack of proper GUIs for handling Unturned Dedicated Server Instances.
+
 ---
 
 ## Features
