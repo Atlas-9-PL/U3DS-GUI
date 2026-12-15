@@ -1,0 +1,24 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/gen/
+
+# Local server / SteamCMD downloads inside repo root
+U3DS/
+
+# Backups, temp files, and logs
+*.bak
+*.tmp
+*.log
+*.log.*
+
+# Environment & secrets
+.env
+.env.*
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
