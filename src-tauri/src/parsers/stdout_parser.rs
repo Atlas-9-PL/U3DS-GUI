@@ -9,6 +9,24 @@ pub enum PlayerLogEvent {
     RosterEmpty,
 }
 
+fn ansi_escape_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?:\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[@-Z\\\-_=<>])")
+            .expect("valid ansi escape regex")
+    })
+}
+
+/// Strip ANSI/VT100 escape sequences (OSC, CSI, 2-byte ESC) and control characters from ConPTY output.
+pub fn strip_ansi_sequences(input: &str) -> String {
+    let without_ansi = ansi_escape_re().replace_all(input, "");
+    let cleaned: String = without_ansi
+        .chars()
+        .filter(|&c| c == '\t' || (c >= ' ' && c != '\x7f'))
+        .collect();
+    cleaned.trim_end().to_string()
+}
+
 fn server_code_labeled_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
@@ -20,7 +38,8 @@ fn server_code_labeled_re() -> &'static Regex {
 fn steam_id_labeled_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"(?i)(?:steam\s*id|server\s*steam\s*id)\s*[:=]\s*(90\d{15}|7656\d{13})")
+        // Dedicated server Steam Server Codes are anonymous game-server IDs (90...), never user IDs (7656...).
+        Regex::new(r"(?i)(?:steam\s*id|server\s*steam\s*id)\s*[:=]\s*(90\d{15})\b")
             .expect("valid steam id regex")
     })
 }
@@ -33,11 +52,39 @@ fn fake_ip_re() -> &'static Regex {
     })
 }
 
+// Disconnecting: PlayerID: 76561198106504952 Name: ATLAS-9 Character: Ooga
+fn disconnecting_playerid_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)Disconnecting:\s*PlayerID:\s*(7656\d{13})\s+Name:\s*(.+?)(?:\s+Character:|$)")
+            .expect("valid disconnecting playerid regex")
+    })
+}
+
+// Removing player steamid:76561198106504952 after graceful disconnect message
+fn removing_player_steamid_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)Removing\s+player\s+steamid:(7656\d{13})\b")
+            .expect("valid removing player steamid regex")
+    })
+}
+
+// `players` command output in real U3DS:
+// PlayerID: 76561198160102283 Name: john Character: john Ping: 42
+fn roster_entry_playerid_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)(?:^|\])\s*PlayerID:\s*(7656\d{13})\s+Name:\s*(.+?)\s+Character:.*?\s+Ping:")
+            .expect("valid real u3ds roster entry regex")
+    })
+}
+
 // Connecting: PlayerID: 76561198000000000 Name: PlayerName Character: 0
 fn connecting_playerid_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"(?i)PlayerID:\s*(7656\d{13})\s+Name:\s*(.+?)(?:\s+Character:|$)")
+        Regex::new(r"(?i)Connecting:\s*PlayerID:\s*(7656\d{13})\s+Name:\s*(.+?)(?:\s+Character:|$)")
             .expect("valid connecting playerid regex")
     })
 }
@@ -74,7 +121,7 @@ fn roster_entry_re() -> &'static Regex {
 fn roster_empty_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"(?i)(?:^\s*0\s+players\s+are\s+online|\[Players\]\s*0/\d+\s+online)")
+        Regex::new(r"(?i)(?:^\s*0\s+players\s+are\s+online|\[Players\]\s*0/\d+\s+online|Failed\s+to\s+find\s+any\s+players\.?)")
             .expect("valid roster empty regex")
     })
 }
@@ -94,8 +141,26 @@ pub fn extract_fake_ip(line: &str) -> Option<String> {
 }
 
 pub fn parse_player_event(line: &str) -> Option<PlayerLogEvent> {
+    if let Some(caps) = disconnecting_playerid_re().captures(line) {
+        return Some(PlayerLogEvent::Disconnected {
+            steam_id: Some(caps[1].to_string()),
+            name: Some(caps[2].trim().to_string()),
+        });
+    }
+    if let Some(caps) = removing_player_steamid_re().captures(line) {
+        return Some(PlayerLogEvent::Disconnected {
+            steam_id: Some(caps[1].to_string()),
+            name: None,
+        });
+    }
     if roster_empty_re().is_match(line) {
         return Some(PlayerLogEvent::RosterEmpty);
+    }
+    if let Some(caps) = roster_entry_playerid_re().captures(line) {
+        return Some(PlayerLogEvent::RosterEntry {
+            steam_id: caps[1].to_string(),
+            name: caps[2].trim().to_string(),
+        });
     }
     if let Some(caps) = roster_entry_re().captures(line) {
         return Some(PlayerLogEvent::RosterEntry {
@@ -188,6 +253,7 @@ mod tests {
             extract_server_code("Logged on with SteamID: 90123456789012345").as_deref(),
             Some("90123456789012345")
         );
+        assert_eq!(extract_server_code("SteamID: 76561197960265728"), None);
         assert_eq!(
             extract_fake_ip("Using Steam Datagram Relay FakeIP: 169.254.42.19:27015").as_deref(),
             Some("169.254.42.19:27015")
@@ -235,6 +301,60 @@ mod tests {
         );
         assert_eq!(
             parse_player_event("0 players are online:"),
+            Some(PlayerLogEvent::RosterEmpty)
+        );
+    }
+
+    #[test]
+    fn strips_ansi_and_parses_real_u3ds_log_lines() {
+        assert_eq!(
+            strip_ansi_sequences("\x1b]0;Unturned Dedicated Server\x07\x1b[32mServer Code: 90299699000778770\x1b[0m\r"),
+            "Server Code: 90299699000778770"
+        );
+        assert_eq!(
+            strip_ansi_sequences("\x1b[2K\x1b[1G   "),
+            ""
+        );
+        assert_eq!(
+            extract_server_code("Server Code: 90299699000778770").as_deref(),
+            Some("90299699000778770")
+        );
+        assert_eq!(
+            parse_player_event(
+                "[2026-12-15 14:25:48] Connecting: PlayerID: 76561198138588564 Name: Lemon Character: Limon"
+            ),
+            Some(PlayerLogEvent::Connected {
+                steam_id: "76561198138588564".to_string(),
+                name: "Lemon".to_string(),
+            })
+        );
+        assert_eq!(
+            parse_player_event(
+                "[2026-12-15 15:42:40] Disconnecting: PlayerID: 76561198106504952 Name: ATLAS-9 Character: Ooga"
+            ),
+            Some(PlayerLogEvent::Disconnected {
+                steam_id: Some("76561198106504952".to_string()),
+                name: Some("ATLAS-9".to_string()),
+            })
+        );
+        assert_eq!(
+            parse_player_event(
+                "[2026-12-15 15:42:45] Removing player steamid:76561198160102283 after graceful disconnect message"
+            ),
+            Some(PlayerLogEvent::Disconnected {
+                steam_id: Some("76561198160102283".to_string()),
+                name: None,
+            })
+        );
+        assert_eq!(
+            parse_player_event("PlayerID: 76561198160102283 Name: john Character: john Ping: 42"),
+            Some(PlayerLogEvent::RosterEntry {
+                steam_id: "76561198160102283".to_string(),
+                name: "john".to_string(),
+            })
+        );
+        assert_eq!(
+            parse_player_event("Failed to find any players."),
             Some(PlayerLogEvent::RosterEmpty)
         );
     }

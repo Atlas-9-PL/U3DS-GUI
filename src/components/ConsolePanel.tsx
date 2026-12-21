@@ -258,7 +258,7 @@ export function ConsolePanel({
               disabled={!isRunning}
               placeholder={
                 isRunning
-                  ? 'Send command to stdin (e.g. say Hello, kick Player, airdrop, day, shutdown)...'
+                  ? 'Send command to stdin (e.g. say Hello/56/189/248, kick Player/Reason, give Player/363/1, weather storm, day, shutdown)...'
                   : 'Start the server to send console commands...'
               }
               className="w-full rounded-lg border border-slate-700/80 bg-slate-950 py-2 pr-3 pl-7 font-mono text-xs text-slate-100 placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"

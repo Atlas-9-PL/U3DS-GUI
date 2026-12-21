@@ -5,10 +5,13 @@ use crate::models::{
 };
 use crate::parsers::stdout_parser::{
     classify_line_level, extract_fake_ip, extract_server_code, is_server_ready_line,
-    parse_player_event, PlayerLogEvent,
+    parse_player_event, strip_ansi_sequences, PlayerLogEvent,
 };
 use chrono::{Local, Utc};
+#[cfg(unix)]
+use portable_pty::{native_pty_system, CommandBuilder, PtySize};
 use std::collections::{HashMap, VecDeque};
+use std::io::{Read, Write};
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -193,8 +196,8 @@ impl ProcessManager {
 
         let (program, args) = resolve_launch_command(settings, &server_arg)?;
 
-        let (stdin_tx, mut stdin_rx) = mpsc::unbounded_channel::<String>();
-        let (kill_tx, mut kill_rx) = oneshot::channel::<()>();
+        let (stdin_tx, stdin_rx) = mpsc::unbounded_channel::<String>();
+        let (kill_tx, kill_rx) = oneshot::channel::<()>();
 
         let generation = {
             let mut guard = self.instances.lock().expect("process mutex poisoned");
@@ -239,8 +242,33 @@ impl ProcessManager {
             format!("Launching: {} {}", program, args.join(" ")),
         );
 
-        let mut cmd = Command::new(&program);
-        cmd.args(&args)
+        let result = if settings.mock_mode {
+            self.start_piped_process(&valid_name, root, &program, &args, stdin_rx, kill_rx, generation)
+        } else {
+            self.start_pty_process(&valid_name, root, &program, &args, stdin_rx, kill_rx, generation)
+        };
+
+        if let Err(ref msg) = result {
+            self.set_status(&valid_name, ServerStatus::Offline);
+            self.push_log(&valid_name, "stderr", "error", msg.clone());
+        }
+
+        result
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn start_piped_process(
+        &self,
+        instance_name: &str,
+        root: &Path,
+        program: &str,
+        args: &[String],
+        mut stdin_rx: mpsc::UnboundedReceiver<String>,
+        mut kill_rx: oneshot::Receiver<()>,
+        generation: u64,
+    ) -> Result<(), String> {
+        let mut cmd = Command::new(program);
+        cmd.args(args)
             .current_dir(root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -252,23 +280,16 @@ impl ProcessManager {
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
 
-        let mut child = match cmd.spawn() {
-            Ok(c) => c,
-            Err(e) => {
-                self.set_status(&valid_name, ServerStatus::Offline);
-                let msg = format!("Failed to spawn U3DS process ({program}): {e}");
-                self.push_log(&valid_name, "stderr", "error", msg.clone());
-                return Err(msg);
-            }
-        };
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("Failed to spawn U3DS process ({program}): {e}"))?;
 
         let mut child_stdin = child.stdin.take();
         let child_stdout = child.stdout.take();
         let child_stderr = child.stderr.take();
 
-        // Stdin writer task
         let pm_stdin = self.clone();
-        let name_stdin = valid_name.clone();
+        let name_stdin = instance_name.to_string();
         tokio::spawn(async move {
             while let Some(line) = stdin_rx.recv().await {
                 if let Some(ref mut writer) = child_stdin {
@@ -289,10 +310,9 @@ impl ProcessManager {
             }
         });
 
-        // Stdout reader task
         if let Some(stdout) = child_stdout {
             let pm_out = self.clone();
-            let name_out = valid_name.clone();
+            let name_out = instance_name.to_string();
             tokio::spawn(async move {
                 let mut reader = BufReader::new(stdout).lines();
                 while let Ok(Some(line)) = reader.next_line().await {
@@ -301,10 +321,9 @@ impl ProcessManager {
             });
         }
 
-        // Stderr reader task
         if let Some(stderr) = child_stderr {
             let pm_err = self.clone();
-            let name_err = valid_name.clone();
+            let name_err = instance_name.to_string();
             tokio::spawn(async move {
                 let mut reader = BufReader::new(stderr).lines();
                 while let Ok(Some(line)) = reader.next_line().await {
@@ -313,9 +332,8 @@ impl ProcessManager {
             });
         }
 
-        // Wait / kill monitor task
         let pm_wait = self.clone();
-        let name_wait = valid_name.clone();
+        let name_wait = instance_name.to_string();
         tokio::spawn(async move {
             let exit_status = tokio::select! {
                 res = child.wait() => res,
@@ -329,25 +347,238 @@ impl ProcessManager {
                 Ok(status) => format!("Process exited with status: {status}"),
                 Err(e) => format!("Process wait error: {e}"),
             };
-
-            let should_update = {
-                let guard = pm_wait.instances.lock().expect("process mutex poisoned");
-                guard
-                    .get(&name_wait)
-                    .map(|m| m.generation == generation)
-                    .unwrap_or(false)
-            };
-
-            if should_update {
-                pm_wait.push_log(&name_wait, "system", "system", exit_msg);
-                pm_wait.set_status(&name_wait, ServerStatus::Offline);
-            }
+            pm_wait.finalize_process_exit(&name_wait, generation, exit_msg);
         });
 
         Ok(())
     }
 
-    fn handle_output_line(&self, instance: &str, stream: &str, line: String, generation: u64) {
+    fn spawn_pty_stdin_writer<W: Write + Send + 'static>(
+        &self,
+        instance_name: &str,
+        mut stdin_rx: mpsc::UnboundedReceiver<String>,
+        mut writer: W,
+    ) {
+        let pm_stdin = self.clone();
+        let name_stdin = instance_name.to_string();
+        tokio::task::spawn_blocking(move || {
+            while let Some(line) = stdin_rx.blocking_recv() {
+                let payload = format!("{line}\r\n");
+                if let Err(e) = writer.write_all(payload.as_bytes()) {
+                    pm_stdin.push_log(
+                        &name_stdin,
+                        "stderr",
+                        "error",
+                        format!("Failed writing command to U3DS console: {e}"),
+                    );
+                    break;
+                }
+                if let Err(e) = writer.flush() {
+                    pm_stdin.push_log(
+                        &name_stdin,
+                        "stderr",
+                        "error",
+                        format!("Failed flushing command to U3DS console: {e}"),
+                    );
+                    break;
+                }
+            }
+        });
+    }
+
+    fn spawn_pty_output_reader<R: Read + Send + 'static>(
+        &self,
+        instance_name: &str,
+        mut reader: R,
+        generation: u64,
+    ) {
+        let pm_out = self.clone();
+        let name_out = instance_name.to_string();
+        tokio::task::spawn_blocking(move || {
+            let mut buf = [0u8; 4096];
+            let mut pending: Vec<u8> = Vec::with_capacity(4096);
+            loop {
+                match reader.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        pending.extend_from_slice(&buf[..n]);
+                        while let Some(pos) = pending.iter().position(|&b| b == b'\n') {
+                            let line_bytes: Vec<u8> = pending.drain(..=pos).collect();
+                            let raw = String::from_utf8_lossy(&line_bytes);
+                            let cleaned = strip_ansi_sequences(&raw);
+                            if !cleaned.is_empty() {
+                                pm_out.handle_output_line(&name_out, "stdout", cleaned, generation);
+                            }
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            if !pending.is_empty() {
+                let raw = String::from_utf8_lossy(&pending);
+                let cleaned = strip_ansi_sequences(&raw);
+                if !cleaned.is_empty() {
+                    pm_out.handle_output_line(&name_out, "stdout", cleaned, generation);
+                }
+            }
+        });
+    }
+
+    #[cfg(windows)]
+    #[allow(clippy::too_many_arguments)]
+    fn start_pty_process(
+        &self,
+        instance_name: &str,
+        root: &Path,
+        program: &str,
+        args: &[String],
+        stdin_rx: mpsc::UnboundedReceiver<String>,
+        mut kill_rx: oneshot::Receiver<()>,
+        generation: u64,
+    ) -> Result<(), String> {
+        let spawned = crate::win_conpty::spawn(program, args, root, 320, 40)?;
+        self.spawn_pty_stdin_writer(instance_name, stdin_rx, spawned.writer);
+        self.spawn_pty_output_reader(instance_name, spawned.reader, generation);
+
+        let conpty = spawned.conpty;
+        let process = spawned.process;
+        let killer = spawned.killer;
+        let (wait_tx, mut wait_rx) = oneshot::channel::<std::io::Result<u32>>();
+        tokio::task::spawn_blocking(move || {
+            let res = process.wait();
+            let _ = wait_tx.send(res);
+        });
+
+        let pm_wait = self.clone();
+        let name_wait = instance_name.to_string();
+        tokio::spawn(async move {
+            let exit_status = tokio::select! {
+                res = &mut wait_rx => match res {
+                    Ok(status_res) => status_res,
+                    Err(e) => Err(std::io::Error::other(format!("wait channel dropped: {e}"))),
+                },
+                _ = &mut kill_rx => {
+                    let _ = tokio::task::spawn_blocking(move || killer.kill()).await;
+                    match wait_rx.await {
+                        Ok(status_res) => status_res,
+                        Err(e) => Err(std::io::Error::other(format!("wait channel dropped: {e}"))),
+                    }
+                }
+            };
+            drop(conpty);
+
+            let exit_msg = match exit_status {
+                Ok(code) => format!("Process exited with status: exit code: {code}"),
+                Err(e) => format!("Process wait error: {e}"),
+            };
+            pm_wait.finalize_process_exit(&name_wait, generation, exit_msg);
+        });
+
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[allow(clippy::too_many_arguments)]
+    fn start_pty_process(
+        &self,
+        instance_name: &str,
+        root: &Path,
+        program: &str,
+        args: &[String],
+        stdin_rx: mpsc::UnboundedReceiver<String>,
+        mut kill_rx: oneshot::Receiver<()>,
+        generation: u64,
+    ) -> Result<(), String> {
+        let pty_system = native_pty_system();
+        let pair = pty_system
+            .openpty(PtySize {
+                rows: 40,
+                cols: 320,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .map_err(|e| format!("Failed to create pseudo-terminal for U3DS: {e}"))?;
+
+        let mut cmd = CommandBuilder::new(program);
+        cmd.args(args);
+        cmd.cwd(root);
+
+        let mut child = pair
+            .slave
+            .spawn_command(cmd)
+            .map_err(|e| format!("Failed to spawn U3DS process ({program}): {e}"))?;
+        // Drop slave end immediately so master reader observes EOF when U3DS exits.
+        drop(pair.slave);
+
+        let mut killer = child.clone_killer();
+        let reader = pair
+            .master
+            .try_clone_reader()
+            .map_err(|e| format!("Failed to open PTY reader for U3DS: {e}"))?;
+        let writer = pair
+            .master
+            .take_writer()
+            .map_err(|e| format!("Failed to open PTY writer for U3DS: {e}"))?;
+
+        self.spawn_pty_stdin_writer(instance_name, stdin_rx, writer);
+        self.spawn_pty_output_reader(instance_name, reader, generation);
+
+        // Wait / kill monitor (keeps pair.master alive until child exits)
+        let master = pair.master;
+        let (wait_tx, mut wait_rx) = oneshot::channel::<std::io::Result<portable_pty::ExitStatus>>();
+        tokio::task::spawn_blocking(move || {
+            let res = child.wait();
+            let _ = wait_tx.send(res);
+        });
+
+        let pm_wait = self.clone();
+        let name_wait = instance_name.to_string();
+        tokio::spawn(async move {
+            let exit_status = tokio::select! {
+                res = &mut wait_rx => match res {
+                    Ok(status_res) => status_res,
+                    Err(e) => Err(std::io::Error::other(format!("wait channel dropped: {e}"))),
+                },
+                _ = &mut kill_rx => {
+                    let _ = tokio::task::spawn_blocking(move || killer.kill()).await;
+                    match wait_rx.await {
+                        Ok(status_res) => status_res,
+                        Err(e) => Err(std::io::Error::other(format!("wait channel dropped: {e}"))),
+                    }
+                }
+            };
+            drop(master);
+
+            let exit_msg = match exit_status {
+                Ok(status) => format!("Process exited with status: {status}"),
+                Err(e) => format!("Process wait error: {e}"),
+            };
+            pm_wait.finalize_process_exit(&name_wait, generation, exit_msg);
+        });
+
+        Ok(())
+    }
+
+    fn finalize_process_exit(&self, instance: &str, generation: u64, exit_msg: String) {
+        let should_update = {
+            let guard = self.instances.lock().expect("process mutex poisoned");
+            guard
+                .get(instance)
+                .map(|m| m.generation == generation)
+                .unwrap_or(false)
+        };
+
+        if should_update {
+            self.push_log(instance, "system", "system", exit_msg);
+            self.set_status(instance, ServerStatus::Offline);
+        }
+    }
+
+    fn handle_output_line(&self, instance: &str, stream: &str, raw_line: String, generation: u64) {
+        let line = strip_ansi_sequences(&raw_line);
+        if line.is_empty() {
+            return;
+        }
         let code_found = extract_server_code(&line);
         let fake_ip_found = extract_fake_ip(&line);
         let player_event = parse_player_event(&line);
@@ -613,12 +844,15 @@ pub fn resolve_launch_command(
         ));
     }
 
-    Ok((
-        exe_path.to_string_lossy().to_string(),
-        vec![
-            "-batchmode".to_string(),
-            "-nographics".to_string(),
-            server_arg.to_string(),
-        ],
-    ))
+    let mut args = vec![
+        "-batchmode".to_string(),
+        "-nographics".to_string(),
+    ];
+    if cfg!(target_os = "windows") {
+        // Inherit the ConPTY console cleanly instead of calling AllocConsole/FreeConsole.
+        args.push("-NoWin32Console".to_string());
+    }
+    args.push(server_arg.to_string());
+
+    Ok((exe_path.to_string_lossy().to_string(), args))
 }

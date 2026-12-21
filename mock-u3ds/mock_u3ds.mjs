@@ -143,7 +143,7 @@ rl.on('line', (rawLine) => {
 
   switch (cmd) {
     case 'help':
-      log('Available commands: save, say <msg>, give <p>/<id>/<amt>, vehicle <p>/<id>, experience <p>/<amt>, reputation <p>/<amt>, teleport <p>/<dest>, admin <p>, unadmin <p>, kick <p>, ban <p>, spy <p>, airdrop, day, night, storm, players, shutdown');
+      log('Available commands: save, say <msg>/<r>/<g>/<b>, give <p>/<id>/<amt>, vehicle <p>/<id>, experience <p>/<amt>, reputation <p>/<amt>, teleport <p>/<dest>, admin <p>, unadmin <p>, kick <p>/<reason>, ban <p>/<reason>/<duration>, spy <p>, airdrop, day, night, weather <storm|none>, players, shutdown');
       break;
     case 'save':
       log('[U3DS] Saved server state.');
@@ -173,7 +173,7 @@ rl.on('line', (rawLine) => {
       log(`[Admin] Revoked admin from ${arg || 'unknown'}`);
       break;
     case 'kick': {
-      const target = arg.split(/\s+/)[0];
+      const target = arg.split(/[\/\s]+/)[0];
       const removed = removePlayerByTarget(target);
       log(`[Admin] Kicked player: ${arg || 'unknown'}`);
       if (removed) {
@@ -182,7 +182,7 @@ rl.on('line', (rawLine) => {
       break;
     }
     case 'ban': {
-      const target = arg.split(/\s+/)[0];
+      const target = arg.split(/[\/\s]+/)[0];
       const removed = removePlayerByTarget(target);
       log(`[Admin] Banned player: ${arg || 'unknown'}`);
       if (removed) {
@@ -211,6 +211,14 @@ rl.on('line', (rawLine) => {
       onlinePlayers.forEach((p, idx) => {
         log(`${idx}. ${p.name} (SteamID64: ${p.steamId}, IP: 127.0.0.1)`);
       });
+      break;
+    case 'p':
+    case 'rocket':
+      log(`[Rocket] Executed RocketMod command: ${line}`);
+      break;
+    case 'openmod':
+    case 'om':
+      log(`[OpenMod] Executed OpenMod command: ${line}`);
       break;
     case 'test_error':
       process.stderr.write('[MockError] Simulated stderr diagnostic line.\n');

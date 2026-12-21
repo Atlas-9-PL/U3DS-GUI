@@ -1,13 +1,19 @@
+pub mod assets;
 pub mod instances;
 pub mod models;
 pub mod parsers;
+pub mod plugins;
 pub mod process_manager;
 pub mod steamcmd;
+#[cfg(windows)]
+pub(crate) mod win_conpty;
 
 use crate::models::{
-    AppSettings, AuxDatFiles, CommandsDocument, CommandsForm, ConfigAuditReport, ConfigDocument,
-    ConfigFieldUpdate, ConnectedPlayer, ConsoleLineEvent, HostingMode, ServerInstanceInfo,
-    SteamCmdEvent, SteamCmdStatus, WorkshopDocument,
+    AppSettings, AssetCatalogIndex, AuxDatFiles, CommandsDocument, CommandsForm, ConfigAuditReport,
+    ConfigDocument, ConfigFieldUpdate, ConnectedPlayer, ConsoleLineEvent, HostingMode,
+    PluginFrameworkStatus, PluginWorkspaceSnapshot, RocketPermissionGroup,
+    RocketPermissionsDocument, ServerInstanceInfo, SteamCmdEvent, SteamCmdStatus,
+    WorkshopDocument,
 };
 use crate::parsers::{
     commands_dat::{apply_commands_form, default_commands_dat, parse_commands_dat},
@@ -23,8 +29,9 @@ use crate::parsers::{
 };
 use crate::process_manager::{ProcessManager, RuntimeEvent};
 use crate::steamcmd::{SteamCmdManager, SteamCmdSink};
+use std::collections::HashMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -32,6 +39,7 @@ pub struct AppState {
     pub settings: Mutex<AppSettings>,
     pub process_manager: ProcessManager,
     pub steamcmd_manager: SteamCmdManager,
+    pub asset_cache: Mutex<HashMap<(String, String), AssetCatalogIndex>>,
 }
 
 fn current_settings(state: &State<'_, AppState>) -> AppSettings {
@@ -83,6 +91,7 @@ fn update_settings(
     }
     instances::save_settings(&new_settings)?;
     *state.settings.lock().expect("settings mutex poisoned") = new_settings.clone();
+    state.asset_cache.lock().expect("asset cache mutex poisoned").clear();
     Ok(new_settings)
 }
 
@@ -97,6 +106,7 @@ fn auto_detect_u3ds_cmd(state: State<'_, AppState>) -> Result<AppSettings, Strin
     updated.u3ds_root = detected.to_string_lossy().to_string();
     instances::save_settings(&updated)?;
     *state.settings.lock().expect("settings mutex poisoned") = updated.clone();
+    state.asset_cache.lock().expect("asset cache mutex poisoned").clear();
     Ok(updated)
 }
 
@@ -182,10 +192,16 @@ fn clone_instance(
     state: State<'_, AppState>,
     source_name: String,
     target_name: String,
+    include_world: Option<bool>,
 ) -> Result<Vec<ServerInstanceInfo>, String> {
     let mut settings = current_settings(&state);
     let root = Path::new(&settings.u3ds_root);
-    instances::clone_instance(root, &source_name, &target_name)?;
+    instances::clone_instance(
+        root,
+        &source_name,
+        &target_name,
+        include_world.unwrap_or(false),
+    )?;
     if let Some(mode) = settings.instance_modes.get(&source_name).copied() {
         settings.instance_modes.insert(target_name, mode);
         let _ = instances::save_settings(&settings);
@@ -526,6 +542,7 @@ fn add_workshop_items(
     let updated_raw = update_workshop_file_ids(&current_raw, &doc.file_ids)?;
     let path = instances::workshop_json_path(root, &valid);
     instances::atomic_write_with_backup(&path, &updated_raw)?;
+    state.asset_cache.lock().expect("asset cache mutex poisoned").clear();
     parse_workshop_json(&updated_raw)
 }
 
@@ -544,6 +561,7 @@ fn remove_workshop_item(
     let updated_raw = update_workshop_file_ids(&current_raw, &doc.file_ids)?;
     let path = instances::workshop_json_path(root, &valid);
     instances::atomic_write_with_backup(&path, &updated_raw)?;
+    state.asset_cache.lock().expect("asset cache mutex poisoned").clear();
     parse_workshop_json(&updated_raw)
 }
 
@@ -560,7 +578,211 @@ fn save_workshop_raw(
     instances::ensure_instance_files(root, &valid)?;
     let path = instances::workshop_json_path(root, &valid);
     instances::atomic_write_with_backup(&path, &raw)?;
+    state.asset_cache.lock().expect("asset cache mutex poisoned").clear();
     Ok(parsed)
+}
+
+#[tauri::command]
+async fn index_server_assets(
+    state: State<'_, AppState>,
+    instance: String,
+    force_refresh: Option<bool>,
+) -> Result<AssetCatalogIndex, String> {
+    let valid = instances::validate_instance_name(&instance)?;
+    let settings = current_settings(&state);
+    let cache_key = (settings.u3ds_root.clone(), valid.clone());
+    if !force_refresh.unwrap_or(false) {
+        if let Some(cached) = state
+            .asset_cache
+            .lock()
+            .expect("asset cache mutex poisoned")
+            .get(&cache_key)
+            .cloned()
+        {
+            return Ok(cached);
+        }
+    }
+
+    let root_path = PathBuf::from(&settings.u3ds_root);
+    let valid_clone = valid.clone();
+    let catalog = tokio::task::spawn_blocking(move || {
+        crate::assets::index_server_assets(&root_path, &valid_clone)
+    })
+    .await
+    .map_err(|e| format!("Asset indexing task failed: {e}"))?;
+
+    state
+        .asset_cache
+        .lock()
+        .expect("asset cache mutex poisoned")
+        .insert(cache_key, catalog.clone());
+    Ok(catalog)
+}
+
+#[tauri::command]
+fn scan_plugin_workspace_cmd(
+    state: State<'_, AppState>,
+    instance: String,
+) -> Result<PluginWorkspaceSnapshot, String> {
+    let settings = current_settings(&state);
+    plugins::scan_plugin_workspace(Path::new(&settings.u3ds_root), &instance)
+}
+
+#[tauri::command]
+fn install_rocket_cmd(state: State<'_, AppState>) -> Result<PluginFrameworkStatus, String> {
+    let settings = current_settings(&state);
+    plugins::install_rocket_from_extras(Path::new(&settings.u3ds_root))
+}
+
+#[tauri::command]
+fn uninstall_rocket_cmd(state: State<'_, AppState>) -> Result<PluginFrameworkStatus, String> {
+    let settings = current_settings(&state);
+    plugins::uninstall_rocket(Path::new(&settings.u3ds_root))
+}
+
+#[tauri::command]
+async fn install_openmod_cmd(
+    state: State<'_, AppState>,
+) -> Result<PluginFrameworkStatus, String> {
+    let settings = current_settings(&state);
+    plugins::install_openmod_latest(Path::new(&settings.u3ds_root)).await
+}
+
+#[tauri::command]
+fn uninstall_openmod_cmd(state: State<'_, AppState>) -> Result<PluginFrameworkStatus, String> {
+    let settings = current_settings(&state);
+    plugins::uninstall_openmod(Path::new(&settings.u3ds_root))
+}
+
+#[tauri::command]
+fn import_plugin_files_cmd(
+    state: State<'_, AppState>,
+    instance: String,
+    framework: String,
+    file_paths: Vec<String>,
+) -> Result<PluginWorkspaceSnapshot, String> {
+    let settings = current_settings(&state);
+    plugins::import_plugin_files(
+        Path::new(&settings.u3ds_root),
+        &instance,
+        &framework,
+        &file_paths,
+    )
+}
+
+#[tauri::command]
+fn import_library_files_cmd(
+    state: State<'_, AppState>,
+    instance: String,
+    file_paths: Vec<String>,
+) -> Result<PluginWorkspaceSnapshot, String> {
+    let settings = current_settings(&state);
+    plugins::import_library_files(Path::new(&settings.u3ds_root), &instance, &file_paths)
+}
+
+#[tauri::command]
+fn toggle_plugin_cmd(
+    state: State<'_, AppState>,
+    instance: String,
+    framework: String,
+    file_name: String,
+    enable: bool,
+) -> Result<PluginWorkspaceSnapshot, String> {
+    let settings = current_settings(&state);
+    plugins::toggle_plugin(
+        Path::new(&settings.u3ds_root),
+        &instance,
+        &framework,
+        &file_name,
+        enable,
+    )
+}
+
+#[tauri::command]
+fn delete_plugin_cmd(
+    state: State<'_, AppState>,
+    instance: String,
+    framework: String,
+    file_name: String,
+) -> Result<PluginWorkspaceSnapshot, String> {
+    let settings = current_settings(&state);
+    plugins::delete_plugin(
+        Path::new(&settings.u3ds_root),
+        &instance,
+        &framework,
+        &file_name,
+    )
+}
+
+#[tauri::command]
+fn delete_library_cmd(
+    state: State<'_, AppState>,
+    instance: String,
+    file_name: String,
+) -> Result<PluginWorkspaceSnapshot, String> {
+    let settings = current_settings(&state);
+    plugins::delete_library(Path::new(&settings.u3ds_root), &instance, &file_name)
+}
+
+#[tauri::command]
+fn read_plugin_config_file_cmd(
+    state: State<'_, AppState>,
+    instance: String,
+    rel_path: String,
+) -> Result<String, String> {
+    let settings = current_settings(&state);
+    plugins::read_plugin_config_file(Path::new(&settings.u3ds_root), &instance, &rel_path)
+}
+
+#[tauri::command]
+fn save_plugin_config_file_cmd(
+    state: State<'_, AppState>,
+    instance: String,
+    rel_path: String,
+    content: String,
+) -> Result<(), String> {
+    let settings = current_settings(&state);
+    plugins::save_plugin_config_file(
+        Path::new(&settings.u3ds_root),
+        &instance,
+        &rel_path,
+        &content,
+    )
+}
+
+#[tauri::command]
+fn read_rocket_permissions_cmd(
+    state: State<'_, AppState>,
+    instance: String,
+) -> Result<RocketPermissionsDocument, String> {
+    let settings = current_settings(&state);
+    plugins::read_rocket_permissions(Path::new(&settings.u3ds_root), &instance)
+}
+
+#[tauri::command]
+fn save_rocket_permissions_cmd(
+    state: State<'_, AppState>,
+    instance: String,
+    default_group: String,
+    groups: Vec<RocketPermissionGroup>,
+) -> Result<RocketPermissionsDocument, String> {
+    let settings = current_settings(&state);
+    plugins::save_rocket_permissions(
+        Path::new(&settings.u3ds_root),
+        &instance,
+        &default_group,
+        &groups,
+    )
+}
+
+#[tauri::command]
+fn save_rocket_permissions_raw_cmd(
+    state: State<'_, AppState>,
+    instance: String,
+    raw: String,
+) -> Result<RocketPermissionsDocument, String> {
+    let settings = current_settings(&state);
+    plugins::save_rocket_permissions_raw(Path::new(&settings.u3ds_root), &instance, &raw)
 }
 
 pub fn run() {
@@ -591,6 +813,7 @@ pub fn run() {
                 settings: Mutex::new(settings),
                 process_manager: ProcessManager::new(sink),
                 steamcmd_manager: SteamCmdManager::new(),
+                asset_cache: Mutex::new(HashMap::new()),
             };
             app.manage(state);
             Ok(())
@@ -633,6 +856,22 @@ pub fn run() {
             add_workshop_items,
             remove_workshop_item,
             save_workshop_raw,
+            index_server_assets,
+            scan_plugin_workspace_cmd,
+            install_rocket_cmd,
+            uninstall_rocket_cmd,
+            install_openmod_cmd,
+            uninstall_openmod_cmd,
+            import_plugin_files_cmd,
+            import_library_files_cmd,
+            toggle_plugin_cmd,
+            delete_plugin_cmd,
+            delete_library_cmd,
+            read_plugin_config_file_cmd,
+            save_plugin_config_file_cmd,
+            read_rocket_permissions_cmd,
+            save_rocket_permissions_cmd,
+            save_rocket_permissions_raw_cmd,
         ])
         .run(tauri::generate_context!())
         .expect("error while running U3DS Manager");

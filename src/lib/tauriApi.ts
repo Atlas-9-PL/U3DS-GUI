@@ -4,6 +4,7 @@ import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { ALL_CONFIG_SCHEMA_KEYS, COMMANDS_BOOLEAN_FLAGS_META } from '../data/configSchema';
 import type {
   AppSettings,
+  AssetCatalogIndex,
   AuxDatFiles,
   CommandsDocument,
   CommandsForm,
@@ -14,7 +15,12 @@ import type {
   ConsoleLineEvent,
   FakeIpEvent,
   HostingMode,
+  IndexedAsset,
   PlayersChangedEvent,
+  PluginFrameworkStatus,
+  PluginWorkspaceSnapshot,
+  RocketPermissionGroup,
+  RocketPermissionsDocument,
   ServerCodeEvent,
   ServerInstanceInfo,
   StatusChangedEvent,
@@ -437,6 +443,181 @@ function previewAudit(item: PreviewInstanceData): ConfigAuditReport {
   };
 }
 
+const DEFAULT_PREVIEW_PERMISSIONS_XML = `<?xml version="1.0" encoding="utf-8"?>
+<RocketPermissions xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <DefaultGroup>default</DefaultGroup>
+  <Groups>
+    <Group>
+      <Id>default</Id>
+      <DisplayName>Guest</DisplayName>
+      <Prefix />
+      <Suffix />
+      <Color>white</Color>
+      <Members />
+      <Priority>100</Priority>
+      <Permissions>
+        <Permission Cooldown="0">p</Permission>
+        <Permission Cooldown="0">compass</Permission>
+        <Permission Cooldown="30">kits</Permission>
+      </Permissions>
+    </Group>
+    <Group>
+      <Id>vip</Id>
+      <DisplayName>VIP</DisplayName>
+      <Prefix>[VIP] </Prefix>
+      <Suffix />
+      <Color>#FF9900</Color>
+      <Members>
+        <Member>76561198011223344</Member>
+      </Members>
+      <ParentGroup>default</ParentGroup>
+      <Priority>50</Priority>
+      <Permissions>
+        <Permission Cooldown="0">kit.vip</Permission>
+        <Permission Cooldown="15">heal</Permission>
+      </Permissions>
+    </Group>
+  </Groups>
+</RocketPermissions>
+`;
+
+const previewPluginState: {
+  frameworks: PluginFrameworkStatus;
+  pluginsByInstance: Record<
+    string,
+    {
+      plugins: PluginWorkspaceSnapshot['plugins'];
+      libraries: PluginWorkspaceSnapshot['libraries'];
+      configs: Record<string, { framework: string; format: string; content: string }>;
+      permissions: RocketPermissionsDocument;
+    }
+  >;
+} = {
+  frameworks: {
+    rocketInstalled: true,
+    rocketAvailableInExtras: true,
+    openmodInstalled: true,
+    modulesDir: 'C:\\SteamLibrary\\steamapps\\common\\U3DS\\Modules',
+  },
+  pluginsByInstance: {
+    'Survival-Alpha': {
+      plugins: [
+        {
+          fileName: 'Uconomy.dll',
+          name: 'Uconomy',
+          framework: 'rocket',
+          enabled: true,
+          sizeBytes: 49152,
+          path: 'Rocket/Plugins/Uconomy.dll',
+        },
+        {
+          fileName: 'Kits.dll',
+          name: 'Kits',
+          framework: 'rocket',
+          enabled: true,
+          sizeBytes: 36864,
+          path: 'Rocket/Plugins/Kits.dll',
+        },
+        {
+          fileName: 'TPA.dll.disabled',
+          name: 'TPA',
+          framework: 'rocket',
+          enabled: false,
+          sizeBytes: 24576,
+          path: 'Rocket/Plugins/TPA.dll.disabled',
+        },
+        {
+          fileName: 'OpenMod.SamplePlugin.dll',
+          name: 'OpenMod.SamplePlugin',
+          framework: 'openmod',
+          enabled: true,
+          sizeBytes: 61440,
+          path: 'openmod/plugins/OpenMod.SamplePlugin.dll',
+        },
+      ],
+      libraries: [
+        {
+          fileName: 'MySql.Data.dll',
+          sizeBytes: 432128,
+          path: 'Rocket/Libraries/MySql.Data.dll',
+        },
+      ],
+      configs: {
+        'Rocket/Permissions.config.xml': {
+          framework: 'rocket',
+          format: 'xml',
+          content: DEFAULT_PREVIEW_PERMISSIONS_XML,
+        },
+        'Rocket/Plugins/Kits/Kits.configuration.xml': {
+          framework: 'rocket',
+          format: 'xml',
+          content: `<?xml version="1.0" encoding="utf-8"?>\n<KitsConfiguration>\n  <GlobalCooldown>60</GlobalCooldown>\n  <Kits>\n    <Kit>\n      <Name>Starter</Name>\n      <Cooldown>300</Cooldown>\n    </Kit>\n  </Kits>\n</KitsConfiguration>\n`,
+        },
+        'openmod/openmod.yaml': {
+          framework: 'openmod',
+          format: 'yaml',
+          content: `# OpenMod Configuration\nlogging:\n  level: Information\nnuget:\n  autoUpdatePackages: false\n`,
+        },
+      },
+      permissions: {
+        defaultGroup: 'default',
+        groups: [
+          {
+            id: 'default',
+            displayName: 'Guest',
+            prefix: '',
+            suffix: '',
+            color: 'white',
+            parentGroup: '',
+            priority: 100,
+            members: [],
+            permissions: [
+              { node: 'p', cooldown: 0 },
+              { node: 'compass', cooldown: 0 },
+              { node: 'kits', cooldown: 30 },
+            ],
+          },
+          {
+            id: 'vip',
+            displayName: 'VIP',
+            prefix: '[VIP] ',
+            suffix: '',
+            color: '#FF9900',
+            parentGroup: 'default',
+            priority: 50,
+            members: ['76561198011223344'],
+            permissions: [
+              { node: 'kit.vip', cooldown: 0 },
+              { node: 'heal', cooldown: 15 },
+            ],
+          },
+        ],
+        raw: DEFAULT_PREVIEW_PERMISSIONS_XML,
+      },
+    },
+  },
+};
+
+function getPreviewPluginBucket(instance: string) {
+  if (!previewPluginState.pluginsByInstance[instance]) {
+    previewPluginState.pluginsByInstance[instance] = {
+      plugins: [],
+      libraries: [],
+      configs: {
+        'Rocket/Permissions.config.xml': {
+          framework: 'rocket',
+          format: 'xml',
+          content: DEFAULT_PREVIEW_PERMISSIONS_XML,
+        },
+      },
+      permissions: structuredClone(
+        previewPluginState.pluginsByInstance['Survival-Alpha'].permissions,
+      ),
+    };
+  }
+  return previewPluginState.pluginsByInstance[instance];
+}
+
 function nowTime(): string {
   return new Date().toTimeString().slice(0, 8);
 }
@@ -456,6 +637,22 @@ export const api = {
       title: 'Select Unturned Dedicated Server (U3DS) Folder',
     });
     return typeof selected === 'string' ? selected : null;
+  },
+
+  async pickPluginFiles(acceptZip = true): Promise<string[]> {
+    if (!isTauriRuntime()) {
+      return ['CustomPlugin.dll'];
+    }
+    const extensions = acceptZip ? ['dll', 'zip'] : ['dll'];
+    const selected = await openDialog({
+      directory: false,
+      multiple: true,
+      title: acceptZip ? 'Select Plugin Files (.dll or .zip)' : 'Select Library DLL Files (.dll)',
+      filters: [{ name: acceptZip ? 'Plugins (.dll, .zip)' : 'Libraries (.dll)', extensions }],
+    });
+    if (Array.isArray(selected)) return selected;
+    if (typeof selected === 'string') return [selected];
+    return [];
   },
 
   async getSettings(): Promise<AppSettings> {
@@ -558,9 +755,17 @@ export const api = {
     return this.listInstances();
   },
 
-  async cloneInstance(sourceName: string, targetName: string): Promise<ServerInstanceInfo[]> {
+  async cloneInstance(
+    sourceName: string,
+    targetName: string,
+    includeWorld = false,
+  ): Promise<ServerInstanceInfo[]> {
     if (isTauriRuntime()) {
-      return invoke<ServerInstanceInfo[]>('clone_instance', { sourceName, targetName });
+      return invoke<ServerInstanceInfo[]>('clone_instance', {
+        sourceName,
+        targetName,
+        includeWorld,
+      });
     }
     const src = previewState.instances[sourceName];
     if (!src) throw new Error(`Source '${sourceName}' not found.`);
@@ -929,6 +1134,322 @@ export const api = {
       previewState.instances[instance].workshopRaw = raw;
     }
     return this.readWorkshopConfig(instance);
+  },
+
+  async indexServerAssets(instance: string, forceRefresh = false): Promise<AssetCatalogIndex> {
+    if (isTauriRuntime()) {
+      return invoke<AssetCatalogIndex>('index_server_assets', { instance, forceRefresh });
+    }
+    const previewAssets: IndexedAsset[] = [
+      {
+        key: 'guid:11111111111111111111111111111111',
+        id: 363,
+        guid: '11111111111111111111111111111111',
+        name: 'Maplestrike',
+        description: 'Canadian military assault rifle chambered in Ranger/Military ammo.',
+        kind: 'Item',
+        assetType: 'Gun',
+        rarity: 'Rare',
+        slot: 'Primary',
+        size: '5x2',
+        paintColor: null,
+        isPro: false,
+        sourceKind: 'Vanilla',
+        sourceLabel: 'Vanilla',
+        workshopId: null,
+        relativePath: 'Bundles/Items/Guns/Maplestrike/Maplestrike.dat',
+      },
+      {
+        key: 'guid:22222222222222222222222222222222',
+        id: 15,
+        guid: '22222222222222222222222222222222',
+        name: 'Medkit',
+        description: 'Restores health and stops bleeding.',
+        kind: 'Item',
+        assetType: 'Medical',
+        rarity: 'Uncommon',
+        slot: null,
+        size: '2x2',
+        paintColor: null,
+        isPro: false,
+        sourceKind: 'Vanilla',
+        sourceLabel: 'Vanilla',
+        workshopId: null,
+        relativePath: 'Bundles/Items/Medical/Medkit/Medkit.dat',
+      },
+      {
+        key: 'guid:33333333333333333333333333333333',
+        id: 53,
+        guid: '33333333333333333333333333333333',
+        name: 'APC (Forest)',
+        description: 'Armored amphibious personnel carrier.',
+        kind: 'Vehicle',
+        assetType: 'Vehicle Variant',
+        rarity: 'Legendary',
+        slot: null,
+        size: null,
+        paintColor: '#437c44',
+        isPro: false,
+        sourceKind: 'Vanilla',
+        sourceLabel: 'Vanilla',
+        workshopId: null,
+        relativePath: 'Bundles/Vehicles/Redirectors/APC/APC_Forest.asset',
+      },
+      {
+        key: 'guid:44444444444444444444444444444444',
+        id: 5,
+        guid: '44444444444444444444444444444444',
+        name: 'Bear',
+        description: 'Aggressive wildlife found in forests.',
+        kind: 'Animal',
+        assetType: 'Animal',
+        rarity: 'Common',
+        slot: null,
+        size: null,
+        paintColor: null,
+        isPro: false,
+        sourceKind: 'Vanilla',
+        sourceLabel: 'Vanilla',
+        workshopId: null,
+        relativePath: 'Bundles/Animals/Bear/Bear.dat',
+      },
+      {
+        key: 'guid:55555555555555555555555555555555',
+        id: null,
+        guid: '55555555555555555555555555555555',
+        name: 'Tactical Rail Repeater',
+        description: 'Sample GUID-only Workshop weapon (preview mode).',
+        kind: 'Item',
+        assetType: 'Gun',
+        rarity: 'Mythical',
+        slot: 'Primary',
+        size: '5x2',
+        paintColor: null,
+        isPro: false,
+        sourceKind: 'Workshop',
+        sourceLabel: 'Workshop #2136497468',
+        workshopId: 2136497468,
+        relativePath: `Servers/${instance}/Workshop/Steam/content/304930/2136497468/TacticalRail.asset`,
+      },
+    ];
+    return {
+      assets: previewAssets,
+      sources: [
+        { label: 'Vanilla', kind: 'Vanilla', workshopId: null, count: 4 },
+        { label: 'Workshop #2136497468', kind: 'Workshop', workshopId: 2136497468, count: 1 },
+      ],
+      scannedRoots: ['Bundles/Items', 'Bundles/Vehicles', 'Bundles/Animals'],
+      pendingWorkshopIds: [2483365750],
+      itemCount: 3,
+      vehicleCount: 1,
+      animalCount: 1,
+      modAssetCount: 1,
+      scanDurationMs: 12,
+      usedFallbackCatalog: true,
+    };
+  },
+
+  async scanPluginWorkspace(instance: string): Promise<PluginWorkspaceSnapshot> {
+    if (isTauriRuntime()) {
+      return invoke<PluginWorkspaceSnapshot>('scan_plugin_workspace_cmd', { instance });
+    }
+    const b = getPreviewPluginBucket(instance);
+    return {
+      frameworks: structuredClone(previewPluginState.frameworks),
+      plugins: structuredClone(b.plugins),
+      libraries: structuredClone(b.libraries),
+      configFiles: Object.entries(b.configs).map(([id, meta]) => ({
+        id,
+        label: id,
+        framework: meta.framework,
+        format: meta.format,
+      })),
+    };
+  },
+
+  async installRocket(): Promise<PluginFrameworkStatus> {
+    if (isTauriRuntime()) return invoke<PluginFrameworkStatus>('install_rocket_cmd');
+    previewPluginState.frameworks.rocketInstalled = true;
+    return structuredClone(previewPluginState.frameworks);
+  },
+
+  async uninstallRocket(): Promise<PluginFrameworkStatus> {
+    if (isTauriRuntime()) return invoke<PluginFrameworkStatus>('uninstall_rocket_cmd');
+    previewPluginState.frameworks.rocketInstalled = false;
+    return structuredClone(previewPluginState.frameworks);
+  },
+
+  async installOpenMod(): Promise<PluginFrameworkStatus> {
+    if (isTauriRuntime()) return invoke<PluginFrameworkStatus>('install_openmod_cmd');
+    previewPluginState.frameworks.openmodInstalled = true;
+    return structuredClone(previewPluginState.frameworks);
+  },
+
+  async uninstallOpenMod(): Promise<PluginFrameworkStatus> {
+    if (isTauriRuntime()) return invoke<PluginFrameworkStatus>('uninstall_openmod_cmd');
+    previewPluginState.frameworks.openmodInstalled = false;
+    return structuredClone(previewPluginState.frameworks);
+  },
+
+  async importPluginFiles(
+    instance: string,
+    framework: 'rocket' | 'openmod',
+    filePaths: string[],
+  ): Promise<PluginWorkspaceSnapshot> {
+    if (isTauriRuntime()) {
+      return invoke<PluginWorkspaceSnapshot>('import_plugin_files_cmd', {
+        instance,
+        framework,
+        filePaths,
+      });
+    }
+    const b = getPreviewPluginBucket(instance);
+    for (const p of filePaths) {
+      const fname = p.split(/[\\/]/).pop() ?? 'Custom.dll';
+      const name = fname.replace(/\.dll$/i, '');
+      if (!b.plugins.some((x) => x.fileName === fname && x.framework === framework)) {
+        b.plugins.push({
+          fileName: fname,
+          name,
+          framework,
+          enabled: true,
+          sizeBytes: 32768,
+          path: `${framework}/${fname}`,
+        });
+      }
+    }
+    return this.scanPluginWorkspace(instance);
+  },
+
+  async importLibraryFiles(
+    instance: string,
+    filePaths: string[],
+  ): Promise<PluginWorkspaceSnapshot> {
+    if (isTauriRuntime()) {
+      return invoke<PluginWorkspaceSnapshot>('import_library_files_cmd', {
+        instance,
+        filePaths,
+      });
+    }
+    const b = getPreviewPluginBucket(instance);
+    for (const p of filePaths) {
+      const fname = p.split(/[\\/]/).pop() ?? 'Dep.dll';
+      if (!b.libraries.some((x) => x.fileName === fname)) {
+        b.libraries.push({ fileName: fname, sizeBytes: 65536, path: `Rocket/Libraries/${fname}` });
+      }
+    }
+    return this.scanPluginWorkspace(instance);
+  },
+
+  async togglePlugin(
+    instance: string,
+    framework: string,
+    fileName: string,
+    enable: boolean,
+  ): Promise<PluginWorkspaceSnapshot> {
+    if (isTauriRuntime()) {
+      return invoke<PluginWorkspaceSnapshot>('toggle_plugin_cmd', {
+        instance,
+        framework,
+        fileName,
+        enable,
+      });
+    }
+    const b = getPreviewPluginBucket(instance);
+    const target = b.plugins.find((p) => p.framework === framework && p.fileName === fileName);
+    if (target) {
+      target.enabled = enable;
+      target.fileName = enable
+        ? target.fileName.replace(/\.disabled$/i, '')
+        : `${target.fileName}.disabled`;
+    }
+    return this.scanPluginWorkspace(instance);
+  },
+
+  async deletePlugin(
+    instance: string,
+    framework: string,
+    fileName: string,
+  ): Promise<PluginWorkspaceSnapshot> {
+    if (isTauriRuntime()) {
+      return invoke<PluginWorkspaceSnapshot>('delete_plugin_cmd', {
+        instance,
+        framework,
+        fileName,
+      });
+    }
+    const b = getPreviewPluginBucket(instance);
+    b.plugins = b.plugins.filter((p) => !(p.framework === framework && p.fileName === fileName));
+    return this.scanPluginWorkspace(instance);
+  },
+
+  async deleteLibrary(instance: string, fileName: string): Promise<PluginWorkspaceSnapshot> {
+    if (isTauriRuntime()) {
+      return invoke<PluginWorkspaceSnapshot>('delete_library_cmd', { instance, fileName });
+    }
+    const b = getPreviewPluginBucket(instance);
+    b.libraries = b.libraries.filter((l) => l.fileName !== fileName);
+    return this.scanPluginWorkspace(instance);
+  },
+
+  async readPluginConfigFile(instance: string, relPath: string): Promise<string> {
+    if (isTauriRuntime()) {
+      return invoke<string>('read_plugin_config_file_cmd', { instance, relPath });
+    }
+    return getPreviewPluginBucket(instance).configs[relPath]?.content ?? '';
+  },
+
+  async savePluginConfigFile(instance: string, relPath: string, content: string): Promise<void> {
+    if (isTauriRuntime()) {
+      return invoke<void>('save_plugin_config_file_cmd', { instance, relPath, content });
+    }
+    const b = getPreviewPluginBucket(instance);
+    if (b.configs[relPath]) {
+      b.configs[relPath].content = content;
+    }
+  },
+
+  async readRocketPermissions(instance: string): Promise<RocketPermissionsDocument> {
+    if (isTauriRuntime()) {
+      return invoke<RocketPermissionsDocument>('read_rocket_permissions_cmd', { instance });
+    }
+    return structuredClone(getPreviewPluginBucket(instance).permissions);
+  },
+
+  async saveRocketPermissions(
+    instance: string,
+    defaultGroup: string,
+    groups: RocketPermissionGroup[],
+  ): Promise<RocketPermissionsDocument> {
+    if (isTauriRuntime()) {
+      return invoke<RocketPermissionsDocument>('save_rocket_permissions_cmd', {
+        instance,
+        defaultGroup,
+        groups,
+      });
+    }
+    const b = getPreviewPluginBucket(instance);
+    b.permissions = {
+      defaultGroup,
+      groups: structuredClone(groups),
+      raw: b.permissions.raw,
+    };
+    return structuredClone(b.permissions);
+  },
+
+  async saveRocketPermissionsRaw(
+    instance: string,
+    raw: string,
+  ): Promise<RocketPermissionsDocument> {
+    if (isTauriRuntime()) {
+      return invoke<RocketPermissionsDocument>('save_rocket_permissions_raw_cmd', {
+        instance,
+        raw,
+      });
+    }
+    const b = getPreviewPluginBucket(instance);
+    b.permissions = { ...b.permissions, raw };
+    return structuredClone(b.permissions);
   },
 
   async onConsoleLine(cb: (payload: ConsoleLineEvent) => void): Promise<UnlistenFn> {

@@ -5,6 +5,8 @@ export type ServerStatus = 'Offline' | 'Starting' | 'Online' | 'Stopping';
 export type NavTab =
   | 'console'
   | 'players'
+  | 'explorer'
+  | 'plugins'
   | 'commands'
   | 'config'
   | 'workshop'
@@ -163,4 +165,106 @@ export interface SteamCmdEvent {
   line: string;
   finished: boolean;
   success: boolean | null;
+}
+
+export interface PluginFrameworkStatus {
+  rocketInstalled: boolean;
+  rocketAvailableInExtras: boolean;
+  openmodInstalled: boolean;
+  modulesDir: string;
+}
+
+export interface InstalledPlugin {
+  fileName: string;
+  name: string;
+  framework: 'rocket' | 'openmod' | string;
+  enabled: boolean;
+  sizeBytes: number;
+  path: string;
+}
+
+export interface InstalledLibrary {
+  fileName: string;
+  sizeBytes: number;
+  path: string;
+}
+
+export interface PluginConfigFile {
+  id: string;
+  label: string;
+  framework: 'rocket' | 'openmod' | string;
+  format: 'xml' | 'yaml' | 'json' | string;
+}
+
+export interface PluginWorkspaceSnapshot {
+  frameworks: PluginFrameworkStatus;
+  plugins: InstalledPlugin[];
+  libraries: InstalledLibrary[];
+  configFiles: PluginConfigFile[];
+}
+
+export interface RocketPermissionEntry {
+  node: string;
+  cooldown: number;
+}
+
+export interface RocketPermissionGroup {
+  id: string;
+  displayName: string;
+  prefix: string;
+  suffix: string;
+  color: string;
+  parentGroup: string;
+  priority: number;
+  members: string[];
+  permissions: RocketPermissionEntry[];
+}
+
+export interface RocketPermissionsDocument {
+  defaultGroup: string;
+  groups: RocketPermissionGroup[];
+  raw: string;
+}
+
+export type AssetKind = 'Item' | 'Vehicle' | 'Animal';
+
+export type AssetSourceKind = 'Vanilla' | 'Workshop' | 'Map' | 'ServerCustom';
+
+export interface IndexedAsset {
+  key: string;
+  id: number | null;
+  guid: string | null;
+  name: string;
+  description: string | null;
+  kind: AssetKind;
+  assetType: string;
+  rarity: string;
+  slot: string | null;
+  size: string | null;
+  paintColor: string | null;
+  isPro: boolean;
+  sourceKind: AssetSourceKind;
+  sourceLabel: string;
+  workshopId: number | null;
+  relativePath: string;
+}
+
+export interface AssetSourceSummary {
+  label: string;
+  kind: AssetSourceKind;
+  workshopId: number | null;
+  count: number;
+}
+
+export interface AssetCatalogIndex {
+  assets: IndexedAsset[];
+  sources: AssetSourceSummary[];
+  scannedRoots: string[];
+  pendingWorkshopIds: number[];
+  itemCount: number;
+  vehicleCount: number;
+  animalCount: number;
+  modAssetCount: number;
+  scanDurationMs: number;
+  usedFallbackCatalog: boolean;
 }

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AlertCircle, CheckCircle2, RotateCw, XCircle } from 'lucide-react';
+import { AssetExplorerPanel } from './components/AssetExplorerPanel';
 import { CommandsEditor } from './components/CommandsEditor';
 import { ConfigEditor } from './components/ConfigEditor';
 import { ConsolePanel } from './components/ConsolePanel';
@@ -7,12 +8,15 @@ import { HeaderBar } from './components/HeaderBar';
 import { InstanceModal, type InstanceModalMode } from './components/InstanceModal';
 import { NetworkingModeCard } from './components/NetworkingModeCard';
 import { PlayersAdminPanel } from './components/PlayersAdminPanel';
+import { PluginsPanel } from './components/PluginsPanel';
 import { Sidebar } from './components/Sidebar';
 import { SteamCmdPanel } from './components/SteamCmdPanel';
 import { WorkshopManager } from './components/WorkshopManager';
 import { api } from './lib/tauriApi';
 import type {
   AppSettings,
+  AssetCatalogIndex,
+  AssetKind,
   AuxDatFiles,
   CommandsDocument,
   ConfigAuditReport,
@@ -46,6 +50,11 @@ export function App() {
   const [logsByInstance, setLogsByInstance] = useState<Record<string, ConsoleLineEvent[]>>({});
   const [playersByInstance, setPlayersByInstance] = useState<Record<string, ConnectedPlayer[]>>({});
   const [needsRestartByInstance, setNeedsRestartByInstance] = useState<Record<string, boolean>>({});
+  const [assetCatalogByInstance, setAssetCatalogByInstance] = useState<
+    Record<string, AssetCatalogIndex>
+  >({});
+  const [loadingAssets, setLoadingAssets] = useState(false);
+  const [explorerInitialKind, setExplorerInitialKind] = useState<'All' | AssetKind>('All');
   const [commandsDoc, setCommandsDoc] = useState<CommandsDocument | null>(null);
   const [configDoc, setConfigDoc] = useState<ConfigDocument | null>(null);
   const [workshopDoc, setWorkshopDoc] = useState<WorkshopDocument | null>(null);
@@ -81,6 +90,21 @@ export function App() {
     setAuditReport(report);
   }, []);
 
+  const loadInstanceAssets = useCallback(
+    async (name: string, forceRefresh = false) => {
+      setLoadingAssets(true);
+      try {
+        const index = await api.indexServerAssets(name, forceRefresh);
+        setAssetCatalogByInstance((prev) => ({ ...prev, [name]: index }));
+      } catch (err) {
+        notify('error', err instanceof Error ? err.message : String(err));
+      } finally {
+        setLoadingAssets(false);
+      }
+    },
+    [notify],
+  );
+
   const loadInstanceDocs = useCallback(async (name: string) => {
     const [logs, players, cmd, cfg, ws, aux, audit] = await Promise.all([
       api.getConsoleLogs(name),
@@ -99,6 +123,14 @@ export function App() {
     setAuxFiles(aux);
     setAuditReport(audit);
   }, []);
+
+  // Auto-index assets when viewing Explorer or Players tab (cached per instance)
+  useEffect(() => {
+    if (!selectedName) return;
+    if (activeTab !== 'explorer' && activeTab !== 'players') return;
+    if (assetCatalogByInstance[selectedName]) return;
+    void loadInstanceAssets(selectedName, false);
+  }, [selectedName, activeTab, assetCatalogByInstance, loadInstanceAssets]);
 
   // Initial bootstrap
   useEffect(() => {
@@ -323,7 +355,10 @@ export function App() {
     activeInstance &&
       activeInstance.status === 'Online' &&
       needsRestartByInstance[activeInstance.name] &&
-      (activeTab === 'commands' || activeTab === 'config' || activeTab === 'workshop'),
+      (activeTab === 'commands' ||
+        activeTab === 'config' ||
+        activeTab === 'workshop' ||
+        activeTab === 'plugins'),
   );
 
   return (
@@ -384,6 +419,7 @@ export function App() {
                 steamLogs={steamLogs}
                 onSettingsUpdated={(next) => {
                   setSettings(next);
+                  setAssetCatalogByInstance({});
                   void refreshInstances();
                 }}
                 onRefreshStatus={refreshSteamStatus}
@@ -450,6 +486,11 @@ export function App() {
               status={activeInstance.status}
               players={activePlayers}
               commandsDoc={commandsDoc}
+              assetCatalog={assetCatalogByInstance[activeInstance.name] ?? null}
+              onOpenExplorer={(kind) => {
+                setExplorerInitialKind(kind);
+                setActiveTab('explorer');
+              }}
               onSendCommand={async (cmd, toastText) => {
                 try {
                   await api.sendServerCommand(activeInstance.name, cmd);
@@ -459,6 +500,45 @@ export function App() {
                 }
               }}
               onEnableCheats={handleEnableCheats}
+              onNotify={notify}
+            />
+          ) : activeTab === 'explorer' ? (
+            <AssetExplorerPanel
+              instanceName={activeInstance.name}
+              status={activeInstance.status}
+              players={activePlayers}
+              commandsDoc={commandsDoc}
+              catalog={assetCatalogByInstance[activeInstance.name] ?? null}
+              loading={loadingAssets}
+              initialKind={explorerInitialKind}
+              onRefresh={async () => {
+                await loadInstanceAssets(activeInstance.name, true);
+                notify('success', 'Asset catalog re-indexed from disk');
+              }}
+              onSendCommand={async (cmd, toastText) => {
+                try {
+                  await api.sendServerCommand(activeInstance.name, cmd);
+                  if (toastText) notify('success', toastText);
+                } catch (err) {
+                  notify('error', err instanceof Error ? err.message : String(err));
+                }
+              }}
+              onEnableCheats={handleEnableCheats}
+              onNotify={notify}
+            />
+          ) : activeTab === 'plugins' ? (
+            <PluginsPanel
+              instanceName={activeInstance.name}
+              serverStatus={activeInstance.status}
+              onSendCommand={async (cmd, toastText) => {
+                try {
+                  await api.sendServerCommand(activeInstance.name, cmd);
+                  if (toastText) notify('success', toastText);
+                } catch (err) {
+                  notify('error', err instanceof Error ? err.message : String(err));
+                }
+              }}
+              onConfigModified={() => markNeedsRestartIfOnline(activeInstance.name)}
               onNotify={notify}
             />
           ) : activeTab === 'commands' ? (
@@ -497,6 +577,11 @@ export function App() {
               doc={workshopDoc}
               onUpdated={(updated) => {
                 setWorkshopDoc(updated);
+                setAssetCatalogByInstance((prev) => {
+                  const next = { ...prev };
+                  delete next[activeInstance.name];
+                  return next;
+                });
                 markNeedsRestartIfOnline(activeInstance.name);
                 void refreshAudit(activeInstance.name);
               }}
@@ -516,11 +601,14 @@ export function App() {
           setSelectedName(name.trim());
           notify('success', `Created server profile "${name.trim()}"`);
         }}
-        onClone={async (source, target) => {
-          const list = await api.cloneInstance(source, target);
+        onClone={async (source, target, includeWorld) => {
+          const list = await api.cloneInstance(source, target, includeWorld);
           setInstances(list);
           setSelectedName(target.trim());
-          notify('success', `Cloned "${source}" to "${target.trim()}"`);
+          notify(
+            'success',
+            `Cloned "${source}" to "${target.trim()}" (${includeWorld ? 'including world saves' : 'configs only, fresh world'})`,
+          );
         }}
         onRename={async (oldName, newName) => {
           const list = await api.renameInstance(oldName, newName);

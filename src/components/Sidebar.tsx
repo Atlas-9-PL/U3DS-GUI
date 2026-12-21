@@ -1,4 +1,5 @@
 import {
+  Compass,
   Copy,
   Download,
   FileCode2,
@@ -6,6 +7,7 @@ import {
   Package,
   Pencil,
   Plus,
+  Puzzle,
   Server,
   Terminal,
   Trash2,
@@ -37,6 +39,8 @@ const STATUS_DOT: Record<ServerStatus, string> = {
 const NAV_ITEMS: { id: NavTab; label: string; icon: typeof Terminal; hint: string }[] = [
   { id: 'console', label: 'Console & Network', icon: Terminal, hint: 'Live logs, Server Code & SDR' },
   { id: 'players', label: 'Players & Admin', icon: Users, hint: 'Live roster, items & world' },
+  { id: 'explorer', label: 'Asset Explorer', icon: Compass, hint: 'All items, vehicles & mods' },
+  { id: 'plugins', label: 'Plugins', icon: Puzzle, hint: 'RocketMod & OpenMod' },
   { id: 'commands', label: 'Commands.dat', icon: FileCode2, hint: 'Startup rules & GSLT' },
   { id: 'config', label: 'Config.txt', icon: FolderCog, hint: 'Fake IP & gameplay tweaks' },
   { id: 'workshop', label: 'Workshop Mods', icon: Package, hint: 'WorkshopDownloadConfig.json' },

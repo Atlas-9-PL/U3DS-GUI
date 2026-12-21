@@ -6,6 +6,7 @@ import {
   Car,
   Check,
   CloudLightning,
+  Compass,
   Copy,
   Gavel,
   MapPin,
@@ -25,16 +26,34 @@ import {
   UserX,
 } from 'lucide-react';
 import { VANILLA_ITEM_PRESETS, VANILLA_VEHICLE_PRESETS } from '../data/adminCatalog';
-import type { CommandsDocument, ConnectedPlayer, ServerStatus } from '../types/u3ds';
+import type {
+  AssetCatalogIndex,
+  AssetKind,
+  CommandsDocument,
+  ConnectedPlayer,
+  ServerStatus,
+} from '../types/u3ds';
 
 interface PlayersAdminPanelProps {
   status: ServerStatus;
   players: ConnectedPlayer[];
   commandsDoc: CommandsDocument | null;
+  assetCatalog: AssetCatalogIndex | null;
+  onOpenExplorer: (kind: AssetKind) => void;
   onSendCommand: (cmd: string, toastText?: string) => Promise<void>;
   onEnableCheats: () => Promise<void>;
   onNotify: (kind: 'success' | 'error', msg: string) => void;
 }
+
+interface QuickPickEntry {
+  key: string;
+  token: string;
+  shortLabel: string;
+  name: string;
+  isMod: boolean;
+}
+
+const MAX_QUICK_PICKS = 48;
 
 function formatDuration(connectedAtMs: number, nowMs: number): string {
   const totalSec = Math.max(0, Math.floor((nowMs - connectedAtMs) / 1000));
@@ -45,10 +64,22 @@ function formatDuration(connectedAtMs: number, nowMs: number): string {
   return hrs > 0 ? `${hrs}:${pad(mins)}:${pad(secs)}` : `${pad(mins)}:${pad(secs)}`;
 }
 
+function hexToRgbSlashes(hex: string): string {
+  const match = /^#?([0-9a-f]{6})$/i.exec(hex.trim());
+  if (!match) return '255/255/255';
+  const value = parseInt(match[1], 16);
+  const r = (value >> 16) & 255;
+  const g = (value >> 8) & 255;
+  const b = value & 255;
+  return `${r}/${g}/${b}`;
+}
+
 export function PlayersAdminPanel({
   status,
   players,
   commandsDoc,
+  assetCatalog,
+  onOpenExplorer,
   onSendCommand,
   onEnableCheats,
   onNotify,
@@ -94,27 +125,127 @@ export function PlayersAdminPanel({
     }
   }, [players, targetPlayer]);
 
-  const filteredItems = useMemo(() => {
-    const q = itemSearch.trim().toLowerCase();
-    if (!q) return VANILLA_ITEM_PRESETS;
-    return VANILLA_ITEM_PRESETS.filter(
-      (item) =>
-        item.name.toLowerCase().includes(q) ||
-        String(item.id).includes(q) ||
-        item.category.toLowerCase().includes(q),
-    );
-  }, [itemSearch]);
+  const useRealCatalog = Boolean(assetCatalog && !assetCatalog.usedFallbackCatalog);
 
-  const filteredVehicles = useMemo(() => {
-    const q = vehicleSearch.trim().toLowerCase();
-    if (!q) return VANILLA_VEHICLE_PRESETS;
-    return VANILLA_VEHICLE_PRESETS.filter(
-      (v) =>
-        v.name.toLowerCase().includes(q) ||
-        String(v.id).includes(q) ||
-        v.category.toLowerCase().includes(q),
+  const itemMatches = useMemo(() => {
+    const q = itemSearch.trim().toLowerCase();
+    if (!useRealCatalog || !assetCatalog) {
+      const list = VANILLA_ITEM_PRESETS.filter(
+        (item) =>
+          !q ||
+          item.name.toLowerCase().includes(q) ||
+          String(item.id).includes(q) ||
+          item.category.toLowerCase().includes(q),
+      );
+      return {
+        total: list.length,
+        entries: list.slice(0, MAX_QUICK_PICKS).map<QuickPickEntry>((item) => ({
+          key: `preset-item-${item.id}`,
+          token: String(item.id),
+          shortLabel: String(item.id),
+          name: item.name,
+          isMod: false,
+        })),
+      };
+    }
+
+    if (!q) {
+      // Show basic presets first when empty, or top indexed entries
+      return {
+        total: assetCatalog.itemCount,
+        entries: VANILLA_ITEM_PRESETS.map<QuickPickEntry>((item) => ({
+          key: `preset-item-${item.id}`,
+          token: String(item.id),
+          shortLabel: String(item.id),
+          name: item.name,
+          isMod: false,
+        })),
+      };
+    }
+
+    const filtered = assetCatalog.assets.filter(
+      (a) =>
+        a.kind === 'Item' &&
+        !a.isPro &&
+        (a.name.toLowerCase().includes(q) ||
+          (a.id !== null && String(a.id).includes(q)) ||
+          (a.guid !== null && a.guid.toLowerCase().includes(q)) ||
+          a.assetType.toLowerCase().includes(q) ||
+          a.sourceLabel.toLowerCase().includes(q)),
     );
-  }, [vehicleSearch]);
+    return {
+      total: filtered.length,
+      entries: filtered.slice(0, MAX_QUICK_PICKS).map<QuickPickEntry>((a) => {
+        const token = a.id !== null ? String(a.id) : (a.guid ?? '');
+        return {
+          key: a.key,
+          token,
+          shortLabel: a.id !== null ? String(a.id) : `${(a.guid ?? '').slice(0, 6)}…`,
+          name: a.name,
+          isMod: a.sourceKind !== 'Vanilla',
+        };
+      }),
+    };
+  }, [itemSearch, useRealCatalog, assetCatalog]);
+
+  const vehicleMatches = useMemo(() => {
+    const q = vehicleSearch.trim().toLowerCase();
+    if (!useRealCatalog || !assetCatalog) {
+      const list = VANILLA_VEHICLE_PRESETS.filter(
+        (v) =>
+          !q ||
+          v.name.toLowerCase().includes(q) ||
+          String(v.id).includes(q) ||
+          v.category.toLowerCase().includes(q),
+      );
+      return {
+        total: list.length,
+        entries: list.slice(0, MAX_QUICK_PICKS).map<QuickPickEntry>((v) => ({
+          key: `preset-veh-${v.id}`,
+          token: String(v.id),
+          shortLabel: String(v.id),
+          name: v.name,
+          isMod: false,
+        })),
+      };
+    }
+
+    if (!q) {
+      return {
+        total: assetCatalog.vehicleCount,
+        entries: VANILLA_VEHICLE_PRESETS.map<QuickPickEntry>((v) => ({
+          key: `preset-veh-${v.id}`,
+          token: String(v.id),
+          shortLabel: String(v.id),
+          name: v.name,
+          isMod: false,
+        })),
+      };
+    }
+
+    const filtered = assetCatalog.assets.filter(
+      (a) =>
+        a.kind === 'Vehicle' &&
+        (a.name.toLowerCase().includes(q) ||
+          (a.id !== null && String(a.id).includes(q)) ||
+          (a.guid !== null && a.guid.toLowerCase().includes(q)) ||
+          a.assetType.toLowerCase().includes(q) ||
+          a.sourceLabel.toLowerCase().includes(q)),
+    );
+    return {
+      total: filtered.length,
+      entries: filtered.slice(0, MAX_QUICK_PICKS).map<QuickPickEntry>((a) => {
+        const token = a.id !== null ? String(a.id) : (a.guid ?? '');
+        return {
+          key: a.key,
+          token,
+          shortLabel: a.id !== null ? String(a.id) : `${(a.guid ?? '').slice(0, 6)}…`,
+          name: a.name,
+          isMod: a.sourceKind !== 'Vanilla',
+        };
+      }),
+    };
+  }, [vehicleSearch, useRealCatalog, assetCatalog]);
 
   const isRunning = status !== 'Offline';
   const cheatsEnabled = Boolean(commandsDoc?.form.cheats);
@@ -333,7 +464,8 @@ export function PlayersAdminPanel({
                   disabled={!isRunning}
                   onClick={() =>
                     void requireTargetAndRun(
-                      (t) => `kick ${t} ${kickReason.trim() || 'Kicked by admin'}`,
+                      (t) =>
+                        `kick ${t}/${(kickReason.trim() || 'Kicked by admin').replace(/\//g, ' ')}`,
                       `Kicked ${resolvedTarget}`,
                     )
                   }
@@ -366,7 +498,7 @@ export function PlayersAdminPanel({
                   onClick={() =>
                     void requireTargetAndRun(
                       (t) =>
-                        `ban ${t} ${banReason.trim() || 'Banned'} ${banDuration.trim() || '86400'}`,
+                        `ban ${t}/${(banReason.trim() || 'Banned').replace(/\//g, ' ')}/${banDuration.trim() || '86400'}`,
                       `Banned ${resolvedTarget}`,
                     )
                   }
@@ -426,20 +558,28 @@ export function PlayersAdminPanel({
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           {/* Give Item Form */}
           <div className="flex flex-col gap-3 rounded-xl border border-slate-800 bg-[#0d121c] p-4">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold uppercase tracking-wider text-slate-200">
-                Give Item (<code>give &lt;Player&gt;/&lt;ItemID&gt;/&lt;Amount&gt;</code>)
+                Give Item (<code>give &lt;Player&gt;/&lt;ID|GUID&gt;/&lt;Qty&gt;</code>)
               </span>
+              <button
+                type="button"
+                onClick={() => onOpenExplorer('Item')}
+                className="inline-flex shrink-0 items-center gap-1 rounded border border-cyan-500/30 bg-cyan-500/10 px-2 py-0.5 text-[10px] font-medium text-cyan-300 hover:bg-cyan-500/20"
+              >
+                <Compass className="h-3 w-3" />
+                Open Explorer
+              </button>
             </div>
 
             <div className="grid grid-cols-12 gap-2">
               <div className="col-span-5">
-                <label className="mb-1 block text-[11px] text-slate-400">Item ID</label>
+                <label className="mb-1 block text-[11px] text-slate-400">Item ID or GUID</label>
                 <input
-                  type="number"
-                  min={1}
+                  type="text"
                   value={itemId}
                   onChange={(e) => setItemId(e.target.value)}
+                  placeholder="363 or GUID..."
                   className="w-full rounded-lg border border-slate-700/80 bg-slate-950 px-3 py-1.5 font-mono text-xs text-slate-100 focus:border-cyan-500 focus:outline-none"
                 />
               </div>
@@ -463,7 +603,7 @@ export function PlayersAdminPanel({
                   onClick={() =>
                     void requireTargetAndRun(
                       (t) => `give ${t}/${itemId.trim()}/${itemQty}`,
-                      `Gave ${itemQty}x item #${itemId.trim()} to ${resolvedTarget}`,
+                      `Gave ${itemQty}x item ${itemId.trim()} to ${resolvedTarget}`,
                     )
                   }
                   className="w-full rounded-lg bg-cyan-500 px-3 py-1.5 text-xs font-semibold text-slate-950 transition hover:bg-cyan-400 disabled:cursor-not-allowed disabled:opacity-40"
@@ -477,47 +617,70 @@ export function PlayersAdminPanel({
               type="text"
               value={itemSearch}
               onChange={(e) => setItemSearch(e.target.value)}
-              placeholder="Search vanilla items (e.g. Maplestrike, Medkit, 363)..."
+              placeholder={
+                useRealCatalog && assetCatalog
+                  ? `Search all ${assetCatalog.itemCount.toLocaleString()} indexed items & mods...`
+                  : 'Search vanilla items (e.g. Maplestrike, Medkit, 363)...'
+              }
               className="w-full rounded-lg border border-slate-800 bg-slate-950 px-3 py-1.5 text-xs text-slate-200 placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none"
             />
 
             <div className="flex max-h-32 flex-wrap gap-1.5 overflow-y-auto">
-              {filteredItems.map((item) => {
-                const selected = itemId === String(item.id);
+              {itemMatches.entries.map((item) => {
+                const selected = itemId === item.token;
                 return (
                   <button
-                    key={item.id}
+                    key={item.key}
                     type="button"
-                    onClick={() => setItemId(String(item.id))}
+                    onClick={() => setItemId(item.token)}
                     className={`rounded-md border px-2 py-1 text-[11px] transition ${
                       selected
                         ? 'border-cyan-500/50 bg-cyan-500/20 text-cyan-200'
-                        : 'border-slate-800 bg-slate-900 text-slate-300 hover:border-slate-700'
+                        : item.isMod
+                          ? 'border-amber-500/30 bg-amber-500/10 text-amber-100 hover:border-amber-400/50'
+                          : 'border-slate-800 bg-slate-900 text-slate-300 hover:border-slate-700'
                     }`}
                   >
-                    <span className="font-mono text-cyan-400">{item.id}</span> {item.name}
+                    <span className="font-mono text-cyan-400">{item.shortLabel}</span> {item.name}
                   </button>
                 );
               })}
+              {itemSearch.trim() && itemMatches.total > itemMatches.entries.length && (
+                <button
+                  type="button"
+                  onClick={() => onOpenExplorer('Item')}
+                  className="rounded-md border border-dashed border-cyan-500/40 px-2 py-1 text-[11px] text-cyan-300 hover:bg-cyan-500/10"
+                >
+                  +{itemMatches.total - itemMatches.entries.length} more in Explorer
+                </button>
+              )}
             </div>
           </div>
 
           {/* Spawn Vehicle Form */}
           <div className="flex flex-col gap-3 rounded-xl border border-slate-800 bg-[#0d121c] p-4">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold uppercase tracking-wider text-slate-200">
-                Spawn Vehicle (<code>vehicle &lt;Player&gt;/&lt;VehicleID&gt;</code>)
+                Spawn Vehicle (<code>vehicle &lt;Player&gt;/&lt;ID|GUID&gt;</code>)
               </span>
+              <button
+                type="button"
+                onClick={() => onOpenExplorer('Vehicle')}
+                className="inline-flex shrink-0 items-center gap-1 rounded border border-violet-500/30 bg-violet-500/10 px-2 py-0.5 text-[10px] font-medium text-violet-300 hover:bg-violet-500/20"
+              >
+                <Compass className="h-3 w-3" />
+                Open Explorer
+              </button>
             </div>
 
             <div className="grid grid-cols-12 gap-2">
               <div className="col-span-7">
-                <label className="mb-1 block text-[11px] text-slate-400">Vehicle ID</label>
+                <label className="mb-1 block text-[11px] text-slate-400">Vehicle ID or GUID</label>
                 <input
-                  type="number"
-                  min={1}
+                  type="text"
                   value={vehicleId}
                   onChange={(e) => setVehicleId(e.target.value)}
+                  placeholder="33 or GUID..."
                   className="w-full rounded-lg border border-slate-700/80 bg-slate-950 px-3 py-1.5 font-mono text-xs text-slate-100 focus:border-cyan-500 focus:outline-none"
                 />
               </div>
@@ -528,7 +691,7 @@ export function PlayersAdminPanel({
                   onClick={() =>
                     void requireTargetAndRun(
                       (t) => `vehicle ${t}/${vehicleId.trim()}`,
-                      `Spawned vehicle #${vehicleId.trim()} for ${resolvedTarget}`,
+                      `Spawned vehicle ${vehicleId.trim()} for ${resolvedTarget}`,
                     )
                   }
                   className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-violet-500 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-violet-400 disabled:cursor-not-allowed disabled:opacity-40"
@@ -543,28 +706,43 @@ export function PlayersAdminPanel({
               type="text"
               value={vehicleSearch}
               onChange={(e) => setVehicleSearch(e.target.value)}
-              placeholder="Search vanilla vehicles (e.g. APC, Huey, 33)..."
+              placeholder={
+                useRealCatalog && assetCatalog
+                  ? `Search all ${assetCatalog.vehicleCount.toLocaleString()} indexed vehicles & mods...`
+                  : 'Search vanilla vehicles (e.g. APC, Huey, 33)...'
+              }
               className="w-full rounded-lg border border-slate-800 bg-slate-950 px-3 py-1.5 text-xs text-slate-200 placeholder:text-slate-500 focus:border-violet-500 focus:outline-none"
             />
 
             <div className="flex max-h-32 flex-wrap gap-1.5 overflow-y-auto">
-              {filteredVehicles.map((v) => {
-                const selected = vehicleId === String(v.id);
+              {vehicleMatches.entries.map((v) => {
+                const selected = vehicleId === v.token;
                 return (
                   <button
-                    key={v.id}
+                    key={v.key}
                     type="button"
-                    onClick={() => setVehicleId(String(v.id))}
+                    onClick={() => setVehicleId(v.token)}
                     className={`rounded-md border px-2 py-1 text-[11px] transition ${
                       selected
                         ? 'border-violet-500/50 bg-violet-500/20 text-violet-200'
-                        : 'border-slate-800 bg-slate-900 text-slate-300 hover:border-slate-700'
+                        : v.isMod
+                          ? 'border-amber-500/30 bg-amber-500/10 text-amber-100 hover:border-amber-400/50'
+                          : 'border-slate-800 bg-slate-900 text-slate-300 hover:border-slate-700'
                     }`}
                   >
-                    <span className="font-mono text-violet-400">{v.id}</span> {v.name}
+                    <span className="font-mono text-violet-400">{v.shortLabel}</span> {v.name}
                   </button>
                 );
               })}
+              {vehicleSearch.trim() && vehicleMatches.total > vehicleMatches.entries.length && (
+                <button
+                  type="button"
+                  onClick={() => onOpenExplorer('Vehicle')}
+                  className="rounded-md border border-dashed border-violet-500/40 px-2 py-1 text-[11px] text-violet-300 hover:bg-violet-500/10"
+                >
+                  +{vehicleMatches.total - vehicleMatches.entries.length} more in Explorer
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -778,11 +956,20 @@ export function PlayersAdminPanel({
               <button
                 type="button"
                 disabled={!isRunning}
-                onClick={() => void onSendCommand('storm', 'Toggled storm weather')}
+                onClick={() => void onSendCommand('weather storm', 'Started storm weather')}
                 className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-sky-500/35 bg-sky-500/15 px-3 py-2.5 text-xs font-semibold text-sky-200 hover:bg-sky-500/25 disabled:opacity-40"
               >
                 <CloudLightning className="h-4 w-4" />
                 Storm
+              </button>
+              <button
+                type="button"
+                disabled={!isRunning}
+                onClick={() => void onSendCommand('weather none', 'Cleared weather cycle')}
+                className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/80 px-3 py-2.5 text-xs font-semibold text-slate-200 hover:bg-slate-700 disabled:opacity-40"
+              >
+                <Sun className="h-4 w-4 text-slate-300" />
+                Clear Weather
               </button>
               <button
                 type="button"
@@ -797,7 +984,7 @@ export function PlayersAdminPanel({
                 type="button"
                 disabled={!isRunning}
                 onClick={() => void onSendCommand('save', 'Saved world state')}
-                className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-cyan-500/35 bg-cyan-500/15 px-3 py-2.5 text-xs font-semibold text-cyan-200 hover:bg-cyan-500/25 disabled:opacity-40 sm:col-span-2"
+                className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-cyan-500/35 bg-cyan-500/15 px-3 py-2.5 text-xs font-semibold text-cyan-200 hover:bg-cyan-500/25 disabled:opacity-40"
               >
                 <Save className="h-4 w-4" />
                 Save World
@@ -813,7 +1000,7 @@ export function PlayersAdminPanel({
               const msg = broadcastMsg.trim();
               setBroadcastMsg('');
               void onSendCommand(
-                `say ${msg} ${broadcastColor}`,
+                `say ${msg.replace(/\//g, ' ')}/${hexToRgbSlashes(broadcastColor)}`,
                 `Broadcasted announcement (${broadcastColor})`,
               );
             }}
@@ -824,7 +1011,7 @@ export function PlayersAdminPanel({
                 <Megaphone className="h-3.5 w-3.5 text-cyan-400" />
                 Broadcast Announcement
               </span>
-              <code className="text-[11px] text-slate-400">say &lt;Message&gt; &lt;HexColor&gt;</code>
+              <code className="text-[11px] text-slate-400">say &lt;Message&gt;/&lt;R&gt;/&lt;G&gt;/&lt;B&gt;</code>
             </div>
 
             <div className="flex items-center gap-2">

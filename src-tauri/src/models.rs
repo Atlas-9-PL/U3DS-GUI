@@ -261,3 +261,138 @@ pub struct SteamCmdEvent {
     pub finished: bool,
     pub success: Option<bool>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginFrameworkStatus {
+    pub rocket_installed: bool,
+    pub rocket_available_in_extras: bool,
+    pub openmod_installed: bool,
+    pub modules_dir: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstalledPlugin {
+    pub file_name: String,
+    pub name: String,
+    pub framework: String,
+    pub enabled: bool,
+    pub size_bytes: u64,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstalledLibrary {
+    pub file_name: String,
+    pub size_bytes: u64,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginConfigFile {
+    pub id: String,
+    pub label: String,
+    pub framework: String,
+    pub format: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginWorkspaceSnapshot {
+    pub frameworks: PluginFrameworkStatus,
+    pub plugins: Vec<InstalledPlugin>,
+    pub libraries: Vec<InstalledLibrary>,
+    pub config_files: Vec<PluginConfigFile>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RocketPermissionEntry {
+    pub node: String,
+    pub cooldown: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RocketPermissionGroup {
+    pub id: String,
+    pub display_name: String,
+    pub prefix: String,
+    pub suffix: String,
+    pub color: String,
+    pub parent_group: String,
+    pub priority: u32,
+    pub members: Vec<String>,
+    pub permissions: Vec<RocketPermissionEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RocketPermissionsDocument {
+    pub default_group: String,
+    pub groups: Vec<RocketPermissionGroup>,
+    pub raw: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum AssetKind {
+    Item,
+    Vehicle,
+    Animal,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum AssetSourceKind {
+    Vanilla,
+    Workshop,
+    Map,
+    ServerCustom,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexedAsset {
+    pub key: String,
+    pub id: Option<u32>,
+    pub guid: Option<String>,
+    pub name: String,
+    pub description: Option<String>,
+    pub kind: AssetKind,
+    pub asset_type: String,
+    pub rarity: String,
+    pub slot: Option<String>,
+    pub size: Option<String>,
+    pub paint_color: Option<String>,
+    pub is_pro: bool,
+    pub source_kind: AssetSourceKind,
+    pub source_label: String,
+    pub workshop_id: Option<u64>,
+    pub relative_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AssetSourceSummary {
+    pub label: String,
+    pub kind: AssetSourceKind,
+    pub workshop_id: Option<u64>,
+    pub count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AssetCatalogIndex {
+    pub assets: Vec<IndexedAsset>,
+    pub sources: Vec<AssetSourceSummary>,
+    pub scanned_roots: Vec<String>,
+    pub pending_workshop_ids: Vec<u64>,
+    pub item_count: usize,
+    pub vehicle_count: usize,
+    pub animal_count: usize,
+    pub mod_asset_count: usize,
+    pub scan_duration_ms: u64,
+    pub used_fallback_catalog: bool,
+}

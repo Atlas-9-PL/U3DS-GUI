@@ -226,7 +226,12 @@ pub fn create_instance(u3ds_root: &Path, name: &str) -> Result<(), String> {
     ensure_instance_files(u3ds_root, &valid_name)
 }
 
-pub fn clone_instance(u3ds_root: &Path, source: &str, target: &str) -> Result<(), String> {
+pub fn clone_instance(
+    u3ds_root: &Path,
+    source: &str,
+    target: &str,
+    include_world: bool,
+) -> Result<(), String> {
     let src_name = validate_instance_name(source)?;
     let dst_name = validate_instance_name(target)?;
     let src_dir = instance_dir(u3ds_root, &src_name);
@@ -239,7 +244,14 @@ pub fn clone_instance(u3ds_root: &Path, source: &str, target: &str) -> Result<()
         return Err(format!("Target instance '{dst_name}' already exists."));
     }
 
-    copy_dir_recursive(&src_dir, &dst_dir)?;
+    let excluded_top_dirs: &[&str] = if include_world {
+        &[]
+    } else {
+        &["level", "players", "workshop", "spy", "logs"]
+    };
+
+    copy_dir_recursive(&src_dir, &dst_dir, excluded_top_dirs, !include_world, true)?;
+    ensure_instance_files(u3ds_root, &dst_name)?;
     Ok(())
 }
 
@@ -333,7 +345,13 @@ pub fn list_instances_from_disk(
     Ok(list)
 }
 
-fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
+fn copy_dir_recursive(
+    src: &Path,
+    dst: &Path,
+    excluded_top_dirs: &[&str],
+    skip_temp_and_backups: bool,
+    is_root: bool,
+) -> Result<(), String> {
     fs::create_dir_all(dst)
         .map_err(|e| format!("Failed to create directory '{}': {e}", dst.display()))?;
     let entries = fs::read_dir(src)
@@ -342,10 +360,27 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
     for entry in entries {
         let entry = entry.map_err(|e| format!("Directory entry error: {e}"))?;
         let src_path = entry.path();
-        let dst_path = dst.join(entry.file_name());
+        let file_name = entry.file_name();
+        let name_lower = file_name.to_string_lossy().to_ascii_lowercase();
+        let dst_path = dst.join(&file_name);
+
         if src_path.is_dir() {
-            copy_dir_recursive(&src_path, &dst_path)?;
+            if is_root && excluded_top_dirs.iter().any(|ex| *ex == name_lower) {
+                continue;
+            }
+            copy_dir_recursive(
+                &src_path,
+                &dst_path,
+                excluded_top_dirs,
+                skip_temp_and_backups,
+                false,
+            )?;
         } else {
+            if skip_temp_and_backups
+                && (name_lower.ends_with(".tmp") || name_lower.ends_with(".bak"))
+            {
+                continue;
+            }
             fs::copy(&src_path, &dst_path).map_err(|e| {
                 format!(
                     "Failed to copy '{}' to '{}': {e}",
@@ -428,5 +463,42 @@ mod tests {
         assert_eq!(fs::read_to_string(&target).unwrap(), "Name Third\n");
         assert_eq!(fs::read_to_string(&bak).unwrap(), "Name Second\n");
         assert!(!tmp.exists());
+    }
+
+    #[test]
+    fn clone_instance_excludes_world_by_default_and_copies_when_requested() {
+        let dir = TempDir::new().expect("temp dir");
+        let root = dir.path();
+
+        create_instance(root, "SourceSrv").expect("create source");
+        let src_dir = instance_dir(root, "SourceSrv");
+        fs::create_dir_all(src_dir.join("Level").join("PEI")).unwrap();
+        fs::write(src_dir.join("Level").join("PEI").join("Objects.dat"), "world").unwrap();
+        fs::create_dir_all(src_dir.join("Players")).unwrap();
+        fs::write(src_dir.join("Players").join("player.dat"), "pdata").unwrap();
+        fs::create_dir_all(src_dir.join("Workshop")).unwrap();
+        fs::write(src_dir.join("Workshop").join("mod.bin"), "cache").unwrap();
+        fs::write(src_dir.join("Config.txt.bak"), "oldbak").unwrap();
+        fs::write(src_dir.join("Config.txt"), "Use_FakeIP true\n").unwrap();
+
+        // Default config-only clone
+        clone_instance(root, "SourceSrv", "FreshWorld", false).expect("config-only clone");
+        let fresh = instance_dir(root, "FreshWorld");
+        assert_eq!(
+            fs::read_to_string(fresh.join("Config.txt")).unwrap(),
+            "Use_FakeIP true\n"
+        );
+        assert!(fresh.join("Server").join("Commands.dat").is_file());
+        assert!(fresh.join("WorkshopDownloadConfig.json").is_file());
+        assert!(!fresh.join("Level").exists());
+        assert!(!fresh.join("Players").exists());
+        assert!(!fresh.join("Workshop").exists());
+        assert!(!fresh.join("Config.txt.bak").exists());
+
+        // Full clone including world saves
+        clone_instance(root, "SourceSrv", "WithWorld", true).expect("full clone");
+        let with_world = instance_dir(root, "WithWorld");
+        assert!(with_world.join("Level").join("PEI").join("Objects.dat").is_file());
+        assert!(with_world.join("Players").join("player.dat").is_file());
     }
 }

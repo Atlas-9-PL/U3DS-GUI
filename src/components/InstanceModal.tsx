@@ -12,7 +12,7 @@ interface InstanceModalProps {
   modal: InstanceModalMode;
   onClose: () => void;
   onCreate: (name: string) => Promise<void>;
-  onClone: (source: string, target: string) => Promise<void>;
+  onClone: (source: string, target: string, includeWorld: boolean) => Promise<void>;
   onRename: (oldName: string, newName: string) => Promise<void>;
   onDelete: (name: string) => Promise<void>;
 }
@@ -26,12 +26,14 @@ export function InstanceModal({
   onDelete,
 }: InstanceModalProps) {
   const [nameInput, setNameInput] = useState('');
+  const [includeWorld, setIncludeWorld] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
     setError(null);
     setSubmitting(false);
+    setIncludeWorld(false);
     if (!modal) {
       setNameInput('');
     } else if (modal.type === 'create') {
@@ -53,7 +55,7 @@ export function InstanceModal({
       if (modal.type === 'create') {
         await onCreate(nameInput);
       } else if (modal.type === 'clone') {
-        await onClone(modal.source, nameInput);
+        await onClone(modal.source, nameInput, includeWorld);
       } else if (modal.type === 'rename') {
         await onRename(modal.current, nameInput);
       } else if (modal.type === 'delete') {
@@ -116,6 +118,26 @@ export function InstanceModal({
                 Stored under <code>&lt;U3DS_Root&gt;/Servers/&lt;ServerName&gt;/</code>
               </p>
             </div>
+          )}
+
+          {modal.type === 'clone' && (
+            <label className="flex cursor-pointer items-start justify-between gap-3 rounded-lg border border-slate-800 bg-slate-900/70 p-3 transition hover:border-slate-700">
+              <div>
+                <div className="text-xs font-semibold text-slate-100">
+                  Include world &amp; player saves
+                </div>
+                <p className="mt-0.5 text-[11px] text-slate-400">
+                  Leave unchecked to start a fresh world while copying Commands.dat, Config.txt,
+                  Workshop mods, and access lists.
+                </p>
+              </div>
+              <input
+                type="checkbox"
+                checked={includeWorld}
+                onChange={(e) => setIncludeWorld(e.target.checked)}
+                className="mt-0.5 h-4 w-4 shrink-0 accent-cyan-500"
+              />
+            </label>
           )}
 
           {error && (
